@@ -47,9 +47,9 @@ impl LoadingState {
 
         let files = media
             .hashes()
-            .map(|(name, sha1_base64)| MediaAnnouncement {
+            .map(|(name, sha1)| MediaAnnouncement {
                 name: name.to_string(),
-                sha1_base64,
+                sha1,
             })
             .collect();
 

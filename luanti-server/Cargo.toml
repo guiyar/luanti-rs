@@ -15,7 +15,6 @@ luanti-protocol.workspace = true
 luanti-core.workspace = true
 
 anyhow = { workspace = true, features = ["backtrace"] }
-base64.workspace = true
 flexstr.workspace = true
 glam.workspace = true
 log.workspace = true

@@ -8,7 +8,6 @@ mod set_sky;
 pub use access_denied::*;
 pub use active_object_messages::*;
 use glam::I16Vec3;
-use glam::IVec2;
 use glam::Vec2;
 use glam::Vec3;
 pub use hud_change::*;
@@ -29,6 +28,9 @@ use crate::wire::deser::Deserializer;
 use crate::wire::ser::Serialize;
 use crate::wire::ser::SerializeResult;
 use crate::wire::ser::Serializer;
+use crate::wire::ser::VecSerializer;
+use crate::wire::util::zstd_compress;
+use crate::wire::util::zstd_decompress;
 use anyhow::bail;
 use luanti_protocol_derive::LuantiDeserialize;
 use luanti_protocol_derive::LuantiSerialize;
@@ -70,6 +72,7 @@ define_protocol!(41, 0x4f457403, ToClient, ToClientCommand => {
     Movement, 0x45, Default, true => MovementSpec,
     SpawnParticle, 0x46, Default, true => SpawnParticleCommand,
     AddParticlespawner, 0x47, Default, true => AddParticlespawnerCommand,
+    Camera, 0x48, Default, true => CameraSpec,
     Hudadd, 0x49, Init, true => HudaddSpec,
     Hudrm, 0x4a, Init, true => HudrmSpec,
     Hudchange, 0x4b, Init, true => HudchangeCommand,
@@ -93,7 +96,8 @@ define_protocol!(41, 0x4f457403, ToClient, ToClientCommand => {
     SrpBytesSB, 0x60, Default, true => SrpBytesSBSpec,
     FormspecPrepend, 0x61, Default, true => FormspecPrependSpec,
     MinimapModes, 0x62, Default, true => MinimapModesSpec,
-    SetLighting, 0x63, Default, true => SetLightingSpec
+    SetLighting, 0x63, Default, true => SetLightingSpec,
+    SpawnParticleBatch, 0x64, Default, true => SpawnParticleBatchSpec
 });
 
 #[derive(Debug, Clone, PartialEq, LuantiSerialize, LuantiDeserialize)]
@@ -140,7 +144,11 @@ pub struct RemovenodeSpec {
 
 #[derive(Debug, Clone, PartialEq, LuantiSerialize, LuantiDeserialize)]
 pub struct InventorySpec {
+    /// Inventory data prefixed by u32 length (protocol 52+).
+    #[wrap(Wrapped32<Inventory>)]
     pub inventory: Inventory,
+    /// Skip the wield item change animation (protocol 52+).
+    pub skip_wield_anim: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, LuantiSerialize, LuantiDeserialize)]
@@ -229,15 +237,75 @@ pub struct MediaSpec {
 
 #[derive(Debug, Clone, PartialEq, LuantiSerialize, LuantiDeserialize)]
 pub struct NodedefSpec {
-    #[wrap(ZLibCompressed<NodeDefManager>)]
+    #[wrap(ZStdCompressed<NodeDefManager>)]
     pub node_def: NodeDefManager,
 }
 
-#[derive(Debug, Clone, PartialEq, LuantiSerialize, LuantiDeserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AnnounceMediaSpec {
-    #[wrap(Array16<MediaAnnouncement>)]
     pub files: Vec<MediaAnnouncement>,
     pub remote_servers: String,
+}
+
+impl Serialize for AnnounceMediaSpec {
+    type Input = Self;
+    fn serialize<S: Serializer>(value: &Self::Input, ser: &mut S) -> SerializeResult {
+        // Luanti's serializeString16Array format: u32 count, all u16 lengths, then all contents.
+        let mut name_buf = VecSerializer::new(ser.context(), 0x1000);
+        u32::serialize(&u32::try_from(value.files.len())?, &mut name_buf)?;
+        for file in &value.files {
+            u16::serialize(&u16::try_from(file.name.len())?, &mut name_buf)?;
+        }
+        for file in &value.files {
+            name_buf.write_bytes(file.name.as_bytes())?;
+        }
+        let name_bytes = name_buf.take();
+        let mut compressed: Vec<u8> = Vec::new();
+        zstd_compress(&name_bytes, |chunk| {
+            compressed.extend_from_slice(chunk);
+            Ok(())
+        })?;
+        u32::serialize(&u32::try_from(compressed.len())?, ser)?;
+        ser.write_bytes(&compressed)?;
+        for file in &value.files {
+            ser.write_bytes(&file.sha1)?;
+        }
+        String::serialize(&value.remote_servers, ser)
+    }
+}
+
+impl Deserialize for AnnounceMediaSpec {
+    type Output = Self;
+    fn deserialize(deser: &mut Deserializer<'_>) -> DeserializeResult<Self::Output> {
+        let compressed_len = u32::deserialize(deser)? as usize;
+        let compressed = deser.take(compressed_len)?;
+        let mut decompressed: Vec<u8> = Vec::new();
+        zstd_decompress(compressed, |chunk| {
+            decompressed.extend_from_slice(chunk);
+            Ok(())
+        })?;
+        // Luanti's deserializeString16Array: u32 count, all u16 lengths, then all contents.
+        let mut nd = Deserializer::new(deser.context(), &decompressed);
+        let count = u32::deserialize(&mut nd)? as usize;
+        let mut lengths = Vec::with_capacity(count);
+        for _ in 0..count {
+            lengths.push(u16::deserialize(&mut nd)? as usize);
+        }
+        let mut names = Vec::with_capacity(count);
+        for len in lengths {
+            let bytes = nd.take(len)?;
+            names.push(std::str::from_utf8(bytes)?.to_owned());
+        }
+        let mut files = Vec::with_capacity(count);
+        for name in names {
+            let sha1_bytes = deser.take(20)?;
+            let mut sha1 = [0u8; 20];
+            sha1.copy_from_slice(sha1_bytes);
+            files.push(MediaAnnouncement { name, sha1 });
+        }
+        let remote_servers = String::deserialize(deser)?;
+        Ok(Self { files, remote_servers })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, LuantiSerialize, LuantiDeserialize)]
@@ -316,11 +384,12 @@ pub struct HudaddSpec {
     pub dir: u32,
     pub align: Vec2,
     pub offset: Vec2,
-    pub world_pos: Option<Vec3>,
-    pub size: Option<IVec2>,
+    pub world_pos: Vec3,
+    pub size: Vec2,
     pub z_index: Option<i16>,
     pub text2: Option<String>,
     pub style: Option<u32>,
+    pub flags: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, LuantiSerialize, LuantiDeserialize)]
@@ -352,10 +421,10 @@ pub struct OverrideDayNightRatioSpec {
 
 #[derive(Debug, Clone, PartialEq, LuantiSerialize, LuantiDeserialize)]
 pub struct LocalPlayerAnimationsSpec {
-    pub idle: IVec2,
-    pub walk: IVec2,
-    pub dig: IVec2,
-    pub walk_dig: IVec2,
+    pub idle: Vec2,
+    pub walk: Vec2,
+    pub dig: Vec2,
+    pub walk_dig: Vec2,
     pub frame_speed: f32,
 }
 
@@ -451,4 +520,60 @@ pub struct MinimapModesSpec {
 #[derive(Debug, Clone, PartialEq, LuantiSerialize, LuantiDeserialize)]
 pub struct SetLightingSpec {
     pub lighting: Lighting,
+}
+
+/// Added in protocol 48. Controls which camera modes the client is allowed to use.
+#[derive(Debug, Clone, PartialEq, LuantiSerialize, LuantiDeserialize)]
+pub struct CameraSpec {
+    pub allowed_camera_mode: u8,
+}
+
+/// Added in protocol 50. A zstd-compressed batch of particles, each prefixed with u32 length.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpawnParticleBatchSpec {
+    pub particles: Vec<ParticleParameters>,
+}
+
+impl Serialize for SpawnParticleBatchSpec {
+    type Input = Self;
+    fn serialize<S: Serializer>(value: &Self::Input, ser: &mut S) -> SerializeResult {
+        let mut buf = VecSerializer::new(ser.context(), 0x4000);
+        for particle in &value.particles {
+            let mut particle_buf = VecSerializer::new(ser.context(), 256);
+            <ParticleParameters as Serialize>::serialize(particle, &mut particle_buf)?;
+            let particle_bytes = particle_buf.take();
+            u32::serialize(&u32::try_from(particle_bytes.len())?, &mut buf)?;
+            buf.write_bytes(&particle_bytes)?;
+        }
+        let uncompressed = buf.take();
+        let mut compressed: Vec<u8> = Vec::new();
+        zstd_compress(&uncompressed, |chunk| {
+            compressed.extend_from_slice(chunk);
+            Ok(())
+        })?;
+        u32::serialize(&u32::try_from(compressed.len())?, ser)?;
+        ser.write_bytes(&compressed)
+    }
+}
+
+impl Deserialize for SpawnParticleBatchSpec {
+    type Output = Self;
+    fn deserialize(deser: &mut Deserializer<'_>) -> DeserializeResult<Self::Output> {
+        let compressed_len = u32::deserialize(deser)? as usize;
+        let compressed = deser.take(compressed_len)?;
+        let mut decompressed: Vec<u8> = Vec::new();
+        zstd_decompress(compressed, |chunk| {
+            decompressed.extend_from_slice(chunk);
+            Ok(())
+        })?;
+        let mut inner = Deserializer::new(deser.context(), &decompressed);
+        let mut particles = Vec::new();
+        while inner.has_remaining() {
+            let particle_len = u32::deserialize(&mut inner)? as usize;
+            let particle_bytes = inner.take(particle_len)?;
+            let mut particle_deser = Deserializer::new(inner.context(), particle_bytes);
+            particles.push(ParticleParameters::deserialize(&mut particle_deser)?);
+        }
+        Ok(Self { particles })
+    }
 }

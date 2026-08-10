@@ -26,6 +26,7 @@ pub struct SkyboxParams {
     pub fog_distance: i16,
     pub fog_start: f32,
     pub fog_color: SColor,
+    pub auto_dim_skybox: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -67,6 +68,7 @@ impl Serialize for SkyboxParams {
         i16::serialize(&value.fog_distance, ser)?;
         f32::serialize(&value.fog_start, ser)?;
         SColor::serialize(&value.fog_color, ser)?;
+        Option::<bool>::serialize(&value.auto_dim_skybox, ser)?;
 
         Ok(())
     }
@@ -93,6 +95,7 @@ impl Deserialize for SkyboxParams {
         let fog_distance = i16::deserialize(deser)?;
         let fog_start = f32::deserialize(deser)?;
         let fog_color = SColor::deserialize(deser)?;
+        let auto_dim_skybox = Option::<bool>::deserialize(deser)?;
         Ok(SkyboxParams {
             bgcolor,
             r#type: typ,
@@ -105,6 +108,7 @@ impl Deserialize for SkyboxParams {
             fog_distance,
             fog_start,
             fog_color,
+            auto_dim_skybox,
         })
     }
 }

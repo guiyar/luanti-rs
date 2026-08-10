@@ -4,8 +4,40 @@ use crate::wire::{
     ser::{Serialize, SerializeResult, Serializer},
 };
 use anyhow::bail;
-use glam::{I16Vec2, Vec2, Vec3};
+use glam::{I16Vec2, U8Vec4, Vec2, Vec3};
 use luanti_protocol_derive::{LuantiDeserialize, LuantiSerialize};
+
+/// Luanti's NULL_BGCOLOR sentinel: SColor{A=0, R=1, G=1, B=1}.
+/// Written as bytes [0, 1, 1, 1] (luanti-rs RGBA order matches Luanti ARGB read).
+const NULL_BGCOLOR: SColor = SColor(U8Vec4::new(0, 1, 1, 1));
+
+/// Wrapper for `nametag_bgcolor`: always writes 4 bytes on the wire (unlike trailing
+/// Option<SColor>), using NULL_BGCOLOR as the sentinel for None.
+/// Luanti always writes ARGB8 for nametag_bgcolor even when unset.
+#[derive(Debug)]
+pub struct NullableSColor;
+
+impl Serialize for NullableSColor {
+    type Input = Option<SColor>;
+    fn serialize<S: Serializer>(value: &Self::Input, ser: &mut S) -> SerializeResult {
+        SColor::serialize(value.as_ref().unwrap_or(&NULL_BGCOLOR), ser)
+    }
+}
+
+impl Deserialize for NullableSColor {
+    type Output = Option<SColor>;
+    fn deserialize(deser: &mut Deserializer<'_>) -> DeserializeResult<Self::Output> {
+        if !deser.has_remaining() {
+            return Ok(None);
+        }
+        let color = SColor::deserialize(deser)?;
+        if color == NULL_BGCOLOR {
+            Ok(None)
+        } else {
+            Ok(Some(color))
+        }
+    }
+}
 
 /// This corresponds to `GenericCAO::Initialize` in Luanti
 #[derive(Debug, Clone, PartialEq, LuantiSerialize, LuantiDeserialize)]
@@ -190,6 +222,7 @@ pub struct ObjectProperties {
     pub damage_texture_modifier: Option<String>,
     pub shaded: Option<bool>,
     pub show_on_minimap: Option<bool>,
+    #[wrap(NullableSColor)]
     pub nametag_bgcolor: Option<SColor>,
     pub rotate_selectionbox: Option<bool>,
 }

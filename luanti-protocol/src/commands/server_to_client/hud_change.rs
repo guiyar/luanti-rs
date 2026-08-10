@@ -1,5 +1,5 @@
 use anyhow::bail;
-use glam::{IVec2, Vec2, Vec3};
+use glam::{Vec2, Vec3};
 use luanti_protocol_derive::{LuantiDeserialize, LuantiSerialize};
 
 use crate::wire::{
@@ -25,10 +25,11 @@ pub enum HudStat {
     Align(Vec2),
     Offset(Vec2),
     WorldPos(Vec3),
-    Size(IVec2),
+    Size(Vec2),
     ZIndex(u32),
     Text2(String),
     Style(u32),
+    Hideable(u32),
 }
 
 impl Serialize for HudStat {
@@ -79,7 +80,7 @@ impl Serialize for HudStat {
             }
             Size(value) => {
                 u8::serialize(&10, ser)?;
-                IVec2::serialize(value, ser)?;
+                Vec2::serialize(value, ser)?;
             }
             ZIndex(value) => {
                 u8::serialize(&11, ser)?;
@@ -91,6 +92,10 @@ impl Serialize for HudStat {
             }
             Style(value) => {
                 u8::serialize(&13, ser)?;
+                u32::serialize(value, ser)?;
+            }
+            Hideable(value) => {
+                u8::serialize(&14, ser)?;
                 u32::serialize(value, ser)?;
             }
         }
@@ -115,10 +120,11 @@ impl Deserialize for HudStat {
             7 => Ok(Align(Vec2::deserialize(deser)?)),
             8 => Ok(Offset(Vec2::deserialize(deser)?)),
             9 => Ok(WorldPos(Vec3::deserialize(deser)?)),
-            10 => Ok(Size(IVec2::deserialize(deser)?)),
+            10 => Ok(Size(Vec2::deserialize(deser)?)),
             11 => Ok(ZIndex(u32::deserialize(deser)?)),
             12 => Ok(Text2(String::deserialize(deser)?)),
             13 => Ok(Style(u32::deserialize(deser)?)),
+            14 => Ok(Hideable(u32::deserialize(deser)?)),
             _ => bail!(DeserializeError::InvalidValue(String::from(
                 "HudStat invalid stat",
             ))),

@@ -5,6 +5,7 @@ use anyhow::bail;
 use crate::wire::{
     deser::{Deserialize, DeserializeError, DeserializeResult, Deserializer},
     ser::{Serialize, SerializeResult, Serializer},
+    util::{zstd_compress, zstd_decompress},
 };
 
 // Wrapped in a String (really a BinaryData16) with a 16-bit length
@@ -97,6 +98,38 @@ impl Deserialize for BinaryData32 {
     fn deserialize(deser: &mut Deserializer<'_>) -> DeserializeResult<Self::Output> {
         let num_bytes = u32::deserialize(deser)? as usize;
         Ok(Vec::from(deser.take(num_bytes)?))
+    }
+}
+
+/// Binary data preceded by a U32 size, stored zstd-compressed on the wire.
+/// Transparently compresses on serialize and decompresses on deserialize.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ZStdBinaryData32;
+
+impl Serialize for ZStdBinaryData32 {
+    type Input = Vec<u8>;
+    fn serialize<S: Serializer>(value: &Self::Input, ser: &mut S) -> SerializeResult {
+        let mut compressed: Vec<u8> = Vec::new();
+        zstd_compress(value, |chunk| {
+            compressed.extend_from_slice(chunk);
+            Ok(())
+        })?;
+        u32::serialize(&u32::try_from(compressed.len())?, ser)?;
+        ser.write_bytes(&compressed)
+    }
+}
+
+impl Deserialize for ZStdBinaryData32 {
+    type Output = Vec<u8>;
+    fn deserialize(deser: &mut Deserializer<'_>) -> DeserializeResult<Self::Output> {
+        let num_bytes = u32::deserialize(deser)? as usize;
+        let compressed = deser.take(num_bytes)?;
+        let mut decompressed: Vec<u8> = Vec::new();
+        zstd_decompress(compressed, |chunk| {
+            decompressed.extend_from_slice(chunk);
+            Ok(())
+        })?;
+        Ok(decompressed)
     }
 }
 

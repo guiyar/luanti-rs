@@ -53,32 +53,36 @@ pub struct ZStdCompressed<T>(PhantomData<T>);
 impl<T: Serialize> Serialize for ZStdCompressed<T> {
     type Input = T::Input;
     fn serialize<S: Serializer>(value: &Self::Input, ser: &mut S) -> SerializeResult {
-        // Serialize 'value' into a temporary buffer
-        // TODO(paradust): Performance concern, could stream instead
+        // Serialize 'value' into a temporary buffer, compress it, then write
+        // as a LongString (u32 size prefix + data), matching readLongString() on the Luanti side.
         let mut tmp = VecSerializer::new(ser.context(), 0x0001_0000);
         <T as Serialize>::serialize(value, &mut tmp)?;
         let tmp = tmp.take();
+        let mut compressed: Vec<u8> = Vec::new();
         match zstd_compress(&tmp, |chunk| {
-            ser.write_bytes(chunk)?;
+            compressed.extend_from_slice(chunk);
             Ok(())
         }) {
-            Ok(()) => Ok(()),
+            Ok(()) => (),
             Err(err) => bail!(SerializeError::CompressionFailed(err.to_string())),
         }
+        u32::serialize(&u32::try_from(compressed.len())?, ser)?;
+        ser.write_bytes(&compressed)
     }
 }
 
 impl<T: Deserialize> Deserialize for ZStdCompressed<T> {
     type Output = T::Output;
     fn deserialize(deser: &mut Deserializer<'_>) -> DeserializeResult<Self::Output> {
-        // Decompress to a temporary buffer
+        // Read LongString (u32 size prefix), then decompress.
+        let num_bytes = u32::deserialize(deser)? as usize;
+        let data = deser.take(num_bytes)?;
         let mut tmp: Vec<u8> = Vec::with_capacity(0x0001_0000);
-        match zstd_decompress(deser.peek_all(), |chunk| {
+        match zstd_decompress(data, |chunk| {
             tmp.extend_from_slice(chunk);
             Ok(())
         }) {
-            Ok(consumed) => {
-                deser.take(consumed)?;
+            Ok(_consumed) => {
                 let mut tmp_deser = Deserializer::new(deser.context(), &tmp);
                 Ok(<T as Deserialize>::deserialize(&mut tmp_deser)?)
             }

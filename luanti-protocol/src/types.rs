@@ -149,14 +149,16 @@ pub struct AddedObject {
 #[derive(Debug, Clone, PartialEq, LuantiSerialize, LuantiDeserialize)]
 pub struct MediaFileData {
     pub name: String,
-    #[wrap(BinaryData32)]
+    /// Raw (uncompressed) file data. Transparently zstd-compressed on the wire (protocol 48+).
+    #[wrap(ZStdBinaryData32)]
     pub data: Vec<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq, LuantiSerialize, LuantiDeserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MediaAnnouncement {
     pub name: String,
-    pub sha1_base64: String,
+    /// Raw 20-byte SHA1 digest (protocol >= 48 format).
+    pub sha1: [u8; 20],
 }
 
 #[derive(Debug, Clone, PartialEq, LuantiSerialize, LuantiDeserialize)]
@@ -194,6 +196,7 @@ pub struct StarParams {
     pub starcolor: SColor,
     pub scale: f32,
     pub day_opacity: Option<f32>,
+    pub star_seed: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, LuantiSerialize, LuantiDeserialize)]
@@ -552,6 +555,7 @@ pub struct ContentFeatures {
     pub alpha: AlphaMode,
     pub move_resistance: u8,
     pub liquid_move_physics: bool,
+    pub post_effect_color_shaded: bool,
 }
 
 impl ContentFeatures {
@@ -618,7 +622,7 @@ impl ContentFeatures {
             alpha: AlphaMode::Opaque,
             move_resistance: 0,
             liquid_move_physics: false,
-            // post_effect_color_shaded: false,
+            post_effect_color_shaded: false,
         }
     }
 
@@ -1621,6 +1625,8 @@ pub struct Lighting {
     pub bloom_intensity: f32,
     pub bloom_strength_factor: f32,
     pub bloom_radius: f32,
+    /// Added in protocol 52. {0,0,0} means unset (use server-global direction).
+    pub shadow_direction: Vec3,
 }
 
 #[derive(Debug, Clone, PartialEq, LuantiSerialize, LuantiDeserialize)]

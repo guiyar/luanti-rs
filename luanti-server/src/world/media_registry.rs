@@ -1,7 +1,6 @@
 //! Contains `MediaRegistry`
 
 use anyhow::Result;
-use base64::{Engine, engine::general_purpose::STANDARD};
 use flexstr::SharedStr;
 use log::{debug, warn};
 use sha2::Digest;
@@ -84,21 +83,20 @@ impl MediaRegistry {
         Ok(())
     }
 
-    pub(crate) fn hashes(&self) -> impl Iterator<Item = (&SharedStr, String)> {
-        let hash_base64 = |path| {
+    pub(crate) fn hashes(&self) -> impl Iterator<Item = (&SharedStr, [u8; 20])> {
+        let hash_raw = |path: &Path| {
             let mut hasher = sha1::Sha1::new();
             #[expect(
                 clippy::unwrap_used,
                 reason = "// TODO(kawogi) the computation of hashes should be done at load time so that it cannot fail at run-time; also improves performance"
             )]
             hasher.update(fs::read(path).unwrap());
-            let hash = hasher.finalize();
-            STANDARD.encode(hash)
+            hasher.finalize().into()
         };
 
         self.media
             .iter()
-            .map(move |(name, file)| (name, hash_base64(&file.path)))
+            .map(move |(name, file)| (name, hash_raw(&file.path)))
     }
 
     pub(crate) fn file_content(&self, key: &str) -> Result<Option<Vec<u8>>> {
