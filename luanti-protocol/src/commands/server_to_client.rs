@@ -93,6 +93,7 @@ define_protocol!(41, 0x4f457403, ToClient, ToClientCommand => {
     SetSun, 0x5a, Default, true => SetSunSpec,
     SetMoon, 0x5b, Default, true => SetMoonSpec,
     SetStars, 0x5c, Default, true => SetStarsSpec,
+    MovePlayerRel, 0x5d, Default, true => MovePlayerRelSpec,
     SrpBytesSB, 0x60, Default, true => SrpBytesSBSpec,
     FormspecPrepend, 0x61, Default, true => FormspecPrependSpec,
     MinimapModes, 0x62, Default, true => MinimapModesSpec,
@@ -497,6 +498,11 @@ pub struct SetMoonSpec {
 #[derive(Debug, Clone, PartialEq, LuantiSerialize, LuantiDeserialize)]
 pub struct SetStarsSpec {
     pub stars: StarParams,
+}
+
+#[derive(Debug, Clone, PartialEq, LuantiSerialize, LuantiDeserialize)]
+pub struct MovePlayerRelSpec {
+    pub added_pos: Vec3,
 }
 
 #[derive(Debug, Clone, PartialEq, LuantiSerialize, LuantiDeserialize)]

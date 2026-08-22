@@ -279,6 +279,13 @@ pub struct AOCSetBonePosition {
     pub bone: String,
     pub position: Vec3,
     pub rotation: Vec3,
+    // added in ver 44, optional
+    pub scale: Option<Vec3>,
+    pub position_interp_duration: Option<f32>,
+    pub rotation_interp_duration: Option<f32>,
+    pub scale_interp_duration: Option<f32>,
+    // bit 0 = position absolute, bit 1 = rotation absolute, bit 2 = scale absolute
+    pub absolute_flags: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, LuantiSerialize, LuantiDeserialize)]
