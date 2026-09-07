@@ -327,15 +327,15 @@ impl Deserialize for ParticleParameters {
 #[derive(Debug, Clone, PartialEq)]
 #[expect(clippy::struct_excessive_bools, reason = "this is mandated by the API")]
 pub struct CommonParticleParams {
-    pub(crate) collision_detection: bool,
-    pub(crate) vertical: bool,
-    pub(crate) collision_removal: bool,
-    pub(crate) animation: TileAnimationParams,
-    pub(crate) glow: u8,
-    pub(crate) object_collision: bool,
-    pub(crate) node: MapNode,
-    pub(crate) node_tile: u8,
-    pub(crate) texture: ServerParticleTexture,
+    pub collision_detection: bool,
+    pub vertical: bool,
+    pub collision_removal: bool,
+    pub animation: TileAnimationParams,
+    pub glow: u8,
+    pub object_collision: bool,
+    pub node: MapNode,
+    pub node_tile: u8,
+    pub texture: ServerParticleTexture,
 }
 
 #[derive(Debug, Clone, PartialEq)]
