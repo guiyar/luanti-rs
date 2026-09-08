@@ -33,8 +33,8 @@ pub struct AddParticlespawnerCommand {
     pub size: TweenedParameter<RangedParameter<f32>>,
     pub bounce: TweenedParameter<RangedParameter<f32>>,
 
-    server_id: u32,
-    attached_id: u16,
+    pub server_id: u32,
+    pub attached_id: u16,
 }
 
 impl Deserialize for AddParticlespawnerCommand {
