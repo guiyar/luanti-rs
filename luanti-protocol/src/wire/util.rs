@@ -3,6 +3,7 @@
 //!
 
 use std::str::FromStr;
+use std::sync::{Mutex, OnceLock};
 
 use anyhow::Result;
 use anyhow::bail;
@@ -58,14 +59,60 @@ macro_rules! stoi {
 }
 */
 
-///
-/// Streaming Zstd compress
-pub fn zstd_compress<F>(input: &[u8], mut write: F) -> Result<()>
+const MAX_RETAINED_ZSTD_BYTES: usize = 4 * 1024 * 1024;
+static IDLE_COMPRESSOR: Mutex<Option<zstd_safe::CCtx<'static>>> = Mutex::new(None);
+static REUSE_COMPRESSOR: OnceLock<bool> = OnceLock::new();
+
+fn retain_compressor(
+    slot: &Mutex<Option<zstd_safe::CCtx<'static>>>,
+    ctx: zstd_safe::CCtx<'static>,
+) {
+    if ctx.sizeof() > MAX_RETAINED_ZSTD_BYTES {
+        return;
+    }
+    if let Ok(mut idle) = slot.try_lock() {
+        if idle.is_none() {
+            *idle = Some(ctx);
+        }
+    }
+}
+
+/// Compress an independent Zstd frame.
+pub fn zstd_compress<F>(input: &[u8], write: F) -> Result<()>
+where
+    F: FnMut(&[u8]) -> Result<()>,
+{
+    let reuse = *REUSE_COMPRESSOR
+        .get_or_init(|| std::env::var_os("LUANTI_ZSTD_REUSE").as_deref() != Some(std::ffi::OsStr::new("0")));
+    let cached = if reuse {
+        IDLE_COMPRESSOR
+            .try_lock()
+            .ok()
+            .and_then(|mut idle| idle.take())
+    } else {
+        None
+    };
+    let mut ctx = if let Some(mut ctx) = cached {
+        ctx.reset(zstd_safe::ResetDirective::SessionOnly)
+            .map_err(|error| anyhow::anyhow!("zstd reset: {}", zstd_safe::get_error_name(error)))?;
+        ctx
+    } else {
+        zstd_safe::CCtx::create()
+    };
+    // The slot is unlocked during compression and arbitrary writer callbacks.
+    // An interrupted frame is dropped instead of being offered for reuse.
+    compress_frame(&mut ctx, input, write)?;
+    if reuse {
+        retain_compressor(&IDLE_COMPRESSOR, ctx);
+    }
+    Ok(())
+}
+
+fn compress_frame<F>(ctx: &mut zstd_safe::CCtx<'_>, input: &[u8], mut write: F) -> Result<()>
 where
     F: FnMut(&[u8]) -> Result<()>,
 {
     const BUFSIZE: usize = 0x4000;
-    let mut ctx = zstd_safe::CCtx::create();
     let mut buf = [0_u8; BUFSIZE];
     let mut input_buffer = InBuffer { src: input, pos: 0 };
     while input_buffer.pos < input.len() {
@@ -437,5 +484,82 @@ mod tests {
             let integer: i32 = stoi(str).expect("Should not have failed");
             assert_eq!(integer, i);
         }
+    }
+}
+
+#[cfg(test)]
+mod zstd_reuse_tests {
+    use super::*;
+
+    fn compress(input: &[u8]) -> Result<Vec<u8>> {
+        let mut frame = Vec::new();
+        zstd_compress(input, |chunk| {
+            frame.extend_from_slice(chunk);
+            Ok(())
+        })?;
+        Ok(frame)
+    }
+
+    #[test]
+    fn independent_frames_after_callback_failure_and_reentry() -> Result<()> {
+        let previous = vec![42; 32_768];
+        let _ = compress(&previous)?;
+        assert!(zstd_compress(&previous, |_| bail!("intentional write failure")).is_err());
+        let data: Vec<u8> = (0..50_000).map(|i| (i % 251) as u8).collect();
+        for input in [data.as_slice(), &[], &previous] {
+            let mut frame = Vec::new();
+            zstd_compress(input, |chunk| {
+                let _ = compress(b"nested frame")?;
+                frame.extend_from_slice(chunk);
+                Ok(())
+            })?;
+            let mut fresh = Vec::new();
+            compress_frame(&mut zstd_safe::CCtx::create(), input, |chunk| {
+                fresh.extend_from_slice(chunk);
+                Ok(())
+            })?;
+            assert_eq!(frame, fresh);
+            let mut decoded = Vec::new();
+            let consumed = zstd_decompress(&frame, |chunk| {
+                decoded.extend_from_slice(chunk);
+                Ok(())
+            })?;
+            assert_eq!(consumed, frame.len());
+            assert_eq!(decoded, input);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn retention_slot_never_holds_more_than_one_context_or_its_byte_budget() -> Result<()> {
+        let slot = Mutex::new(None);
+        retain_compressor(&slot, zstd_safe::CCtx::create());
+        let original = slot
+            .lock()
+            .map_err(|_| anyhow::anyhow!("poisoned slot"))?
+            .as_ref()
+            .map(zstd_safe::CCtx::sizeof);
+        let mut ctx = zstd_safe::CCtx::create();
+        ctx.set_parameter(zstd_safe::CParameter::CompressionLevel(19))
+            .map_err(|error| anyhow::anyhow!("{}", zstd_safe::get_error_name(error)))?;
+        compress_frame(&mut ctx, &vec![1; 1 << 20], |_| Ok(()))?;
+        assert!(ctx.sizeof() > MAX_RETAINED_ZSTD_BYTES);
+        let empty_slot = Mutex::new(None);
+        retain_compressor(&empty_slot, ctx);
+        assert!(
+            empty_slot
+                .into_inner()
+                .map_err(|_| anyhow::anyhow!("poisoned slot"))?
+                .is_none()
+        );
+        retain_compressor(&slot, zstd_safe::CCtx::create());
+        assert_eq!(
+            slot.into_inner()
+                .map_err(|_| anyhow::anyhow!("poisoned slot"))?
+                .as_ref()
+                .map(zstd_safe::CCtx::sizeof),
+            original
+        );
+        Ok(())
     }
 }
