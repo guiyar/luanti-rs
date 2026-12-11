@@ -153,6 +153,7 @@ pub fn new_peer(
         ],
         now: Instant::now(),
         last_received: Instant::now(),
+        occupancy: std::env::var_os("LUANTI_TRANSPORT_OCCUPANCY").map(|_| QueuePeaks::default()),
     };
     tokio::spawn(socket_peer_runner.run());
     (socket_peer, socket_peer_io)
@@ -216,6 +217,15 @@ pub struct PeerRunner {
 
     // Time last packet was received. Used to timeout connection.
     last_received: Instant,
+    occupancy: Option<QueuePeaks>,
+}
+
+#[derive(Debug, Default)]
+struct QueuePeaks {
+    controller_commands: usize,
+    reliable_queued: usize,
+    reliable_unacked: usize,
+    unreliable_queued: usize,
 }
 
 impl PeerRunner {
@@ -248,7 +258,17 @@ impl PeerRunner {
     }
 
     pub async fn run(mut self) {
-        if let Err(err) = self.run_inner().await {
+        let result = self.run_inner().await;
+        if let Some(peaks) = &self.occupancy {
+            info!(
+                "Luanti peer occupancy: controller_commands={} reliable_queued={} reliable_unacked={} unreliable_queued={}",
+                peaks.controller_commands,
+                peaks.reliable_queued,
+                peaks.reliable_unacked,
+                peaks.unreliable_queued
+            );
+        }
+        if let Err(err) = result {
             // Top-level error handling for a peer.
             // If an error gets to this point, the peer is toast.
             // Send a disconnect packet, and a remove peer request to the socket
@@ -310,6 +330,14 @@ impl PeerRunner {
                 }
             }
 
+            if let Some(peaks) = &mut self.occupancy {
+                let unacked = self
+                    .channels
+                    .iter()
+                    .map(|channel| channel.occupancy().1)
+                    .sum();
+                peaks.reliable_unacked = peaks.reliable_unacked.max(unacked);
+            }
             // rust-analyzer chokes on code inside select!, so keep it to a minimum.
             tokio::select! {
                 msg = self.from_socket.recv() => self.handle_from_socket(msg)?,
@@ -350,7 +378,23 @@ impl PeerRunner {
         };
         self.sniff_hello(&command);
 
+        if let Some(peaks) = &mut self.occupancy {
+            peaks.controller_commands = peaks
+                .controller_commands
+                .max(self.from_controller.len() + 1);
+        }
         self.send_command(command)?;
+        if let Some(peaks) = &mut self.occupancy {
+            let mut queued = 0;
+            let mut unreliable = 0;
+            for channel in &self.channels {
+                let (reliable, _, count) = channel.occupancy();
+                queued += reliable;
+                unreliable += count;
+            }
+            peaks.reliable_queued = peaks.reliable_queued.max(queued);
+            peaks.unreliable_queued = peaks.unreliable_queued.max(unreliable);
+        }
         Ok(())
     }
 

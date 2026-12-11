@@ -130,6 +130,11 @@ impl Channel {
         }
     }
 
+    pub(super) fn occupancy(&self) -> (usize, usize, usize) {
+        let (queued, unacked) = self.reliable_out.occupancy();
+        (queued, unacked, self.unreliable_out.len())
+    }
+
     /// Check if the channel has anything ready to send.
     pub(crate) fn next_send(&mut self, now: Instant) -> Option<PacketBody> {
         if let Some(body) = self.unreliable_out.pop_front() {

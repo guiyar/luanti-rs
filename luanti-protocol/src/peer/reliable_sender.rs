@@ -51,6 +51,10 @@ impl ReliableSender {
         }
     }
 
+    pub(super) fn occupancy(&self) -> (usize, usize) {
+        (self.queued.len(), self.buffer.len())
+    }
+
     pub(super) fn process_ack(&mut self, ack: &AckBody) {
         let Some(unacked_base) = self.oldest_unacked() else {
             return;

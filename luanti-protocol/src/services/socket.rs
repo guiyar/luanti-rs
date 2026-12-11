@@ -55,6 +55,7 @@ impl LuantiSocket {
             peer_tx,
             peer_rx,
             outgoing: VecDeque::new(),
+            occupancy: std::env::var_os("LUANTI_TRANSPORT_OCCUPANCY").map(|_| (0, 0)),
             accept_tx,
             knock_rx,
             for_server,
@@ -100,6 +101,8 @@ pub struct LuantiSocketRunner {
     peer_tx: UnboundedSender<PeerToSocket>,
     peer_rx: UnboundedReceiver<PeerToSocket>,
     outgoing: VecDeque<(SocketAddr, Vec<u8>)>,
+    // Socket-wide peaks since the last peer removal.
+    occupancy: Option<(usize, usize)>,
     accept_tx: UnboundedSender<Peer>,
     knock_rx: UnboundedReceiver<SocketAddr>,
     for_server: bool,
@@ -174,10 +177,25 @@ impl LuantiSocketRunner {
         let Some(msg) = msg else {
             panic!("Unexpected Server shutdown?");
         };
+        if let Some((channel, _)) = &mut self.occupancy {
+            *channel = (*channel).max(self.peer_rx.len() + 1);
+        }
         match msg {
             PeerToSocket::SendImmediate(addr, data) => self.outgoing.push_back((addr, data)),
             PeerToSocket::Send(addr, data) => self.outgoing.push_front((addr, data)),
-            PeerToSocket::PeerIsDisconnected(addr) => self.remove_peer(addr),
+            PeerToSocket::PeerIsDisconnected(addr) => {
+                if let Some((channel, outgoing)) = &mut self.occupancy {
+                    log::info!(
+                        "Luanti socket occupancy: channel_messages={channel} outgoing_datagrams={outgoing}"
+                    );
+                    *channel = 0;
+                    *outgoing = 0;
+                }
+                self.remove_peer(addr);
+            }
+        }
+        if let Some((_, outgoing)) = &mut self.occupancy {
+            *outgoing = (*outgoing).max(self.outgoing.len());
         }
     }
 
