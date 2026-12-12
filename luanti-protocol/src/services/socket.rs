@@ -14,9 +14,15 @@ use tokio::sync::mpsc::unbounded_channel;
 
 use crate::peer::PeerToSocket;
 
+use crate::commands::{Command, client_to_server::ToServerCommand};
 use crate::peer::Peer;
 use crate::peer::PeerIO;
 use crate::peer::new_peer;
+use crate::types::ProtocolContext;
+use crate::wire::{
+    deser::{Deserialize, Deserializer},
+    packet::{InnerBody, Packet},
+};
 
 const MAX_DATAGRAM_SIZE: usize = 0x0001_0000;
 
@@ -149,9 +155,13 @@ impl LuantiSocketRunner {
         if ready.is_readable() {
             match self.socket.try_recv_from(buf) {
                 Ok((n, remote_addr)) => {
-                    if let Some(peer) = self.get_peer(remote_addr, self.for_server) {
+                    let data = &buf[..n];
+                    let may_insert = self.for_server
+                        && !self.peers.contains_key(&remote_addr)
+                        && opens_connection(data);
+                    if let Some(peer) = self.get_peer(remote_addr, may_insert) {
                         // TODO: If the peer receive channel is full, generate a disconnect message.
-                        peer.send(&buf[..n]);
+                        peer.send(data);
                     }
                 }
                 Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock => (),
@@ -196,5 +206,82 @@ impl LuantiSocketRunner {
 
     fn remove_peer(&mut self, remote_addr: SocketAddr) {
         self.peers.remove(&remote_addr);
+    }
+}
+
+// A delayed ACK, ping or disconnect can arrive after its peer has been removed.
+// Only an opening packet from an unassigned client can create a new peer.
+fn opens_connection(data: &[u8]) -> bool {
+    let mut reader = Deserializer::new(ProtocolContext::latest_for_receive(false), data);
+    let Ok(packet) = Packet::deserialize(&mut reader) else {
+        return false;
+    };
+    packet.sender_peer_id.is_none()
+        && matches!(
+            packet.inner(),
+            InnerBody::Original(body)
+                if matches!(body.command, None | Some(Command::ToServer(ToServerCommand::Init(_))))
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn stale_assigned_packets_do_not_create_an_accepted_peer() -> anyhow::Result<()> {
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let address = socket.local_addr()?;
+        let (peer_tx, peer_rx) = unbounded_channel();
+        let (accept_tx, mut accept_rx) = unbounded_channel();
+        let (_knock_tx, knock_rx) = unbounded_channel();
+        let mut runner = LuantiSocketRunner {
+            socket,
+            peers: HashMap::new(),
+            peer_tx,
+            peer_rx,
+            outgoing: VecDeque::new(),
+            accept_tx,
+            knock_rx,
+            for_server: true,
+        };
+        let client = UdpSocket::bind("127.0.0.1:0").await?;
+        let remote = client.local_addr()?;
+        let mut buffer = [0; 512];
+        let packet = |id: u16, body: &[u8]| {
+            let mut data = vec![0x4f, 0x45, 0x74, 0x03];
+            data.extend(id.to_be_bytes());
+            data.push(0);
+            data.extend(body);
+            data
+        };
+        let ready = async |socket: &UdpSocket| {
+            tokio::time::timeout(Duration::from_secs(1), socket.ready(Interest::READABLE)).await
+        };
+
+        // Stock clients open with a reliable empty Original at sequence 65500.
+        let open = packet(0, &[3, 0xff, 0xdc, 1]);
+        client.send_to(&open, address).await?;
+        let readable = ready(&runner.socket).await?;
+        runner.handle_socket_io(readable, &mut buffer);
+        let old = accept_rx.try_recv()?;
+        assert_eq!(old.remote_addr(), remote);
+        runner.remove_peer(remote);
+        drop(old);
+
+        for body in [&[0, 0, 0xff, 0xdc][..], &[0, 2], &[0, 3]] {
+            client.send_to(&packet(42, body), address).await?;
+            let readable = ready(&runner.socket).await?;
+            runner.handle_socket_io(readable, &mut buffer);
+            assert!(accept_rx.is_empty());
+            assert!(!runner.peers.contains_key(&remote));
+        }
+
+        client.send_to(&open, address).await?;
+        let readable = ready(&runner.socket).await?;
+        runner.handle_socket_io(readable, &mut buffer);
+        assert_eq!(accept_rx.try_recv()?.remote_addr(), remote);
+        Ok(())
     }
 }
