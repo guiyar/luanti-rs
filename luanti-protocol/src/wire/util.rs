@@ -82,8 +82,9 @@ pub fn zstd_compress<F>(input: &[u8], write: F) -> Result<()>
 where
     F: FnMut(&[u8]) -> Result<()>,
 {
-    let reuse = *REUSE_COMPRESSOR
-        .get_or_init(|| std::env::var_os("LUANTI_ZSTD_REUSE").as_deref() != Some(std::ffi::OsStr::new("0")));
+    let reuse = *REUSE_COMPRESSOR.get_or_init(|| {
+        std::env::var_os("LUANTI_ZSTD_REUSE").as_deref() != Some(std::ffi::OsStr::new("0"))
+    });
     let cached = if reuse {
         IDLE_COMPRESSOR
             .try_lock()
@@ -526,6 +527,69 @@ mod zstd_reuse_tests {
             })?;
             assert_eq!(consumed, frame.len());
             assert_eq!(decoded, input);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn overlapping_compressions_produce_independent_frames() -> Result<()> {
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::Duration;
+
+        const WAIT: Duration = Duration::from_secs(5);
+        let first = vec![17; 32_768];
+        let second: Vec<u8> = (0..65_536).map(|index| (index % 239) as u8).collect();
+
+        let (first_frame, second_frame) = thread::scope(|scope| -> Result<_> {
+            let (entered, entered_rx) = mpsc::channel();
+            let (release, release_rx) = mpsc::channel();
+            let first_input = &first;
+            let first_worker = scope.spawn(move || -> Result<Vec<u8>> {
+                let mut frame = Vec::new();
+                let mut entered = Some(entered);
+                zstd_compress(first_input, |chunk| {
+                    if let Some(entered) = entered.take() {
+                        entered.send(())?;
+                        release_rx.recv_timeout(WAIT)?;
+                    }
+                    frame.extend_from_slice(chunk);
+                    Ok(())
+                })?;
+                Ok(frame)
+            });
+
+            // Keep the first context checked out while a second thread finishes
+            // its entire frame. Dropping the release sender also unblocks it on error.
+            entered_rx.recv_timeout(WAIT)?;
+            let (finished, finished_rx) = mpsc::channel();
+            let second_input = &second;
+            scope.spawn(move || {
+                let _ = finished.send(compress(second_input));
+            });
+            let second_frame = finished_rx.recv_timeout(WAIT)??;
+            release.send(())?;
+            let first_frame = first_worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("first compression worker panicked"))??;
+            Ok((first_frame, second_frame))
+        })?;
+
+        for (input, frame) in [(&first, first_frame), (&second, second_frame)] {
+            let mut fresh = Vec::new();
+            compress_frame(&mut zstd_safe::CCtx::create(), input, |chunk| {
+                fresh.extend_from_slice(chunk);
+                Ok(())
+            })?;
+            assert_eq!(frame, fresh);
+
+            let mut decoded = Vec::new();
+            let consumed = zstd_decompress(&frame, |chunk| {
+                decoded.extend_from_slice(chunk);
+                Ok(())
+            })?;
+            assert_eq!(consumed, frame.len());
+            assert_eq!(&decoded, input);
         }
         Ok(())
     }
