@@ -78,7 +78,7 @@ pub struct Peer {
     remote_addr: SocketAddr,
     remote_is_server: bool,
     /// TODO(paradust): Add back-pressure
-    send: UnboundedSender<Command>,
+    send: UnboundedSender<(ChannelId, Command)>,
     recv: UnboundedReceiver<Result<Command>>,
 }
 
@@ -97,7 +97,13 @@ impl Peer {
     /// Send command to peer
     /// If this fails, the peer has disconnected.
     pub fn send(&self, command: Command) -> Result<()> {
-        self.send.send(command)?;
+        let channel = command.default_channel();
+        self.send_on_channel(command, channel)
+    }
+
+    /// Send a command on an explicit channel, retaining its default reliability.
+    pub fn send_on_channel(&self, command: Command, channel: ChannelId) -> Result<()> {
+        self.send.send((channel, command))?;
         Ok(())
     }
 
@@ -199,7 +205,7 @@ pub struct PeerRunner {
     to_socket: UnboundedSender<PeerToSocket>,
 
     // TODO(paradust): These should have back-pressure
-    from_controller: UnboundedReceiver<Command>,
+    from_controller: UnboundedReceiver<(ChannelId, Command)>,
     to_controller: UnboundedSender<Result<Command>>,
 
     // This is the peer id in the Luanti protocol
@@ -341,16 +347,16 @@ impl PeerRunner {
         Ok(())
     }
 
-    fn handle_from_controller(&mut self, command: Option<Command>) -> Result<()> {
+    fn handle_from_controller(&mut self, command: Option<(ChannelId, Command)>) -> Result<()> {
         trace!("received command from controller: {command:?}",);
 
         self.update_now();
-        let Some(command) = command else {
+        let Some((channel, command)) = command else {
             bail!(PeerError::ControllerClosed);
         };
         self.sniff_hello(&command);
 
-        self.send_command(command)?;
+        self.send_command(command, channel)?;
         Ok(())
     }
 
@@ -462,8 +468,7 @@ impl PeerRunner {
     }
 
     /// Send command to remote
-    fn send_command(&mut self, command: Command) -> Result<()> {
-        let channel = command.default_channel();
+    fn send_command(&mut self, command: Command, channel: ChannelId) -> Result<()> {
         let reliable = command.default_reliability();
         self.channels[usize::from(channel)].send(reliable, command)
     }

@@ -10,6 +10,7 @@ use crate::commands::server_to_client::AccessDeniedCode;
 use crate::commands::server_to_client::AccessDeniedCommand;
 use crate::commands::server_to_client::ToClientCommand;
 use crate::peer::Peer;
+use crate::wire::channel_id::ChannelId;
 use anyhow::Result;
 use anyhow::bail;
 
@@ -32,6 +33,16 @@ impl LuantiConnection {
     /// Send a command to the client
     pub fn send(&self, command: impl Into<ToClientCommand>) -> Result<()> {
         self.peer.send(Command::ToClient(command.into()))
+    }
+
+    /// Send a command on an explicit channel without changing its reliability.
+    pub fn send_on_channel(
+        &self,
+        command: impl Into<ToClientCommand>,
+        channel: ChannelId,
+    ) -> Result<()> {
+        self.peer
+            .send_on_channel(Command::ToClient(command.into()), channel)
     }
 
     pub fn send_access_denied(
